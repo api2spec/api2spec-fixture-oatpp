@@ -27,6 +27,11 @@ class PostDto : public oatpp::DTO {
   DTO_FIELD(String, body);
 };
 
+class ErrorDto : public oatpp::DTO {
+  DTO_INIT(ErrorDto, DTO)
+  DTO_FIELD(String, error);
+};
+
 #include OATPP_CODEGEN_END(DTO)
 
 #include OATPP_CODEGEN_BEGIN(ApiController)
@@ -59,26 +64,51 @@ public:
   }
 
   ENDPOINT("GET", "/users/{id}", getUser, PATH(Int32, id)) {
+    if (id == 999) {
+      auto error = ErrorDto::createShared();
+      error->error = "User not found";
+      return createDtoResponse(Status::CODE_404, error);
+    }
     auto dto = UserDto::createShared();
     dto->id = id; dto->name = "Sample User"; dto->email = "user@example.com";
     return createDtoResponse(Status::CODE_200, dto);
   }
 
   ENDPOINT("POST", "/users", createUser, BODY_DTO(Object<UserDto>, user)) {
+    if (!user->name || user->name->empty() || !user->email || user->email->empty()) {
+      auto error = ErrorDto::createShared();
+      error->error = "Name and email are required";
+      return createDtoResponse(Status::CODE_400, error);
+    }
     user->id = 1;
     return createDtoResponse(Status::CODE_201, user);
   }
 
   ENDPOINT("PUT", "/users/{id}", updateUser, PATH(Int32, id), BODY_DTO(Object<UserDto>, user)) {
+    if (id == 999) {
+      auto error = ErrorDto::createShared();
+      error->error = "User not found";
+      return createDtoResponse(Status::CODE_404, error);
+    }
     user->id = id;
     return createDtoResponse(Status::CODE_200, user);
   }
 
   ENDPOINT("DELETE", "/users/{id}", deleteUser, PATH(Int32, id)) {
+    if (id == 999) {
+      auto error = ErrorDto::createShared();
+      error->error = "User not found";
+      return createDtoResponse(Status::CODE_404, error);
+    }
     return createResponse(Status::CODE_204, "");
   }
 
   ENDPOINT("GET", "/users/{userId}/posts", getUserPosts, PATH(Int32, userId)) {
+    if (userId == 999) {
+      auto error = ErrorDto::createShared();
+      error->error = "User not found";
+      return createDtoResponse(Status::CODE_404, error);
+    }
     auto posts = oatpp::Vector<oatpp::Object<PostDto>>::createShared();
     auto p = PostDto::createShared(); p->id = 1; p->userId = userId; p->title = "User Post"; p->body = "Content";
     posts->push_back(p);
@@ -94,12 +124,22 @@ public:
   }
 
   ENDPOINT("GET", "/posts/{id}", getPost, PATH(Int32, id)) {
+    if (id == 999) {
+      auto error = ErrorDto::createShared();
+      error->error = "Post not found";
+      return createDtoResponse(Status::CODE_404, error);
+    }
     auto dto = PostDto::createShared();
     dto->id = id; dto->userId = 1; dto->title = "Sample Post"; dto->body = "Post body";
     return createDtoResponse(Status::CODE_200, dto);
   }
 
   ENDPOINT("POST", "/posts", createPost, BODY_DTO(Object<PostDto>, post)) {
+    if (!post->title || post->title->empty() || !post->body || post->body->empty()) {
+      auto error = ErrorDto::createShared();
+      error->error = "Title and body are required";
+      return createDtoResponse(Status::CODE_400, error);
+    }
     post->id = 1;
     return createDtoResponse(Status::CODE_201, post);
   }

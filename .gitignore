@@ -21,3 +21,6 @@ server
 
 # Dependencies
 _deps/
+
+# Claude Code
+.claude/

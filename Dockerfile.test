@@ -1,0 +1,11 @@
+FROM gcc:13
+
+WORKDIR /app
+RUN apt-get update && apt-get install -y cmake
+
+COPY CMakeLists.txt main.cpp ./
+COPY tests/ tests/
+
+RUN cmake -B build -DBUILD_TESTS=ON && cmake --build build
+
+CMD ["./build/api_tests"]
