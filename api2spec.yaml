@@ -1,0 +1,57 @@
+# api2spec configuration file
+# https://github.com/api2spec/api2spec
+
+framework: auto
+output: openapi.yaml
+format: yaml
+openapi:
+    version: 3.0.3
+    info:
+        title: Api2spec Fixture Oatpp API
+        description: ""
+        version: 1.0.0
+        termsOfService: ""
+        contact:
+            name: ""
+            url: ""
+            email: ""
+        license:
+            name: ""
+            url: ""
+    servers: []
+    tags: []
+    security:
+        schemes: {}
+        default: []
+source:
+    paths:
+        - .
+    include:
+        - '**/*.cpp'
+        - '**/*.hpp'
+        - '**/*.h'
+        - '**/*.cc'
+        - '**/*.cxx'
+    exclude:
+        - vendor/**
+        - tests/**
+        - '**/test/**'
+        - '**/*_test.cpp'
+        - '**/*Test.cpp'
+        - '**/testdata/**'
+        - node_modules/**
+        - .git/**
+        - dist/**
+        - build/**
+generation:
+    mode: full
+    merge: false
+    strictMode: false
+    defaultResponses:
+        - "200"
+        - "400"
+        - "500"
+watch:
+    enabled: false
+    debounce: 500
+    onChange: ""
