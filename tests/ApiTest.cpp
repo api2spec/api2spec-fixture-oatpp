@@ -2,21 +2,14 @@
 #include "oatpp/network/Server.hpp"
 #include "oatpp/network/tcp/server/ConnectionProvider.hpp"
 #include "oatpp/network/tcp/client/ConnectionProvider.hpp"
+#include "oatpp/web/client/HttpRequestExecutor.hpp"
 #include "oatpp/parser/json/mapping/ObjectMapper.hpp"
 #include "oatpp/core/macro/codegen.hpp"
-#include "oatpp/core/data/stream/BufferStream.hpp"
-#include "oatpp/web/protocol/http/outgoing/StreamingBody.hpp"
 #include "oatpp/web/protocol/http/outgoing/BufferBody.hpp"
-
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <unistd.h>
 
 #include <thread>
 #include <chrono>
 #include <atomic>
-#include <sstream>
 
 // ==================== DTOs ====================
 
@@ -212,87 +205,74 @@ public:
   }
 };
 
-// Simple HTTP client using raw sockets
-class SimpleHttpClient {
+// Oat++ HTTP Client wrapper using official HttpRequestExecutor
+class OatppHttpClient {
 private:
-  std::string host;
-  int port;
+  std::shared_ptr<oatpp::network::tcp::client::ConnectionProvider> connectionProvider;
+  std::shared_ptr<oatpp::web::client::HttpRequestExecutor> requestExecutor;
 
 public:
-  SimpleHttpClient(const std::string& h, int p) : host(h), port(p) {}
+  OatppHttpClient(const std::string& host, v_uint16 port) {
+    connectionProvider = oatpp::network::tcp::client::ConnectionProvider::createShared({host, port, oatpp::network::Address::IP_4});
+    requestExecutor = oatpp::web::client::HttpRequestExecutor::createShared(connectionProvider);
+  }
 
   struct Response {
     int statusCode;
-    std::string body;
+    oatpp::String body;
   };
 
-  Response request(const std::string& method, const std::string& path, const std::string& body = "") {
-    int sock = socket(AF_INET, SOCK_STREAM, 0);
-    if (sock < 0) {
-      throw std::runtime_error("Failed to create socket");
-    }
+  Response get(const oatpp::String& path) {
+    auto response = requestExecutor->execute("GET", path, oatpp::web::protocol::http::Headers{}, nullptr, nullptr);
+    Response result;
+    result.statusCode = response->getStatusCode();
+    result.body = response->readBodyToString();
+    return result;
+  }
 
-    struct sockaddr_in serverAddr{};
-    serverAddr.sin_family = AF_INET;
-    serverAddr.sin_port = htons(port);
-    inet_pton(AF_INET, "127.0.0.1", &serverAddr.sin_addr);
+  Response post(const oatpp::String& path, const oatpp::String& body) {
+    oatpp::web::protocol::http::Headers headers;
+    headers.put("Content-Type", "application/json");
 
-    if (connect(sock, (struct sockaddr*)&serverAddr, sizeof(serverAddr)) < 0) {
-      close(sock);
-      throw std::runtime_error("Failed to connect");
-    }
+    auto bodyStream = std::make_shared<oatpp::web::protocol::http::outgoing::BufferBody>(body, "application/json");
+    auto response = requestExecutor->execute("POST", path, headers, bodyStream, nullptr);
 
-    std::ostringstream request;
-    request << method << " " << path << " HTTP/1.1\r\n";
-    request << "Host: " << host << ":" << port << "\r\n";
-    request << "Connection: close\r\n";
-    if (!body.empty()) {
-      request << "Content-Type: application/json\r\n";
-      request << "Content-Length: " << body.size() << "\r\n";
-    }
-    request << "\r\n";
-    if (!body.empty()) {
-      request << body;
-    }
+    Response result;
+    result.statusCode = response->getStatusCode();
+    result.body = response->readBodyToString();
+    return result;
+  }
 
-    std::string reqStr = request.str();
-    send(sock, reqStr.c_str(), reqStr.size(), 0);
+  Response put(const oatpp::String& path, const oatpp::String& body) {
+    oatpp::web::protocol::http::Headers headers;
+    headers.put("Content-Type", "application/json");
 
-    std::string responseData;
-    char buffer[4096];
-    ssize_t bytesRead;
-    while ((bytesRead = recv(sock, buffer, sizeof(buffer) - 1, 0)) > 0) {
-      buffer[bytesRead] = '\0';
-      responseData += buffer;
-    }
+    auto bodyStream = std::make_shared<oatpp::web::protocol::http::outgoing::BufferBody>(body, "application/json");
+    auto response = requestExecutor->execute("PUT", path, headers, bodyStream, nullptr);
 
-    close(sock);
+    Response result;
+    result.statusCode = response->getStatusCode();
+    result.body = response->readBodyToString();
+    return result;
+  }
 
-    Response response;
-    // Parse status code
-    size_t statusStart = responseData.find(' ');
-    if (statusStart != std::string::npos) {
-      response.statusCode = std::stoi(responseData.substr(statusStart + 1, 3));
-    }
-
-    // Parse body (after double CRLF)
-    size_t bodyStart = responseData.find("\r\n\r\n");
-    if (bodyStart != std::string::npos) {
-      response.body = responseData.substr(bodyStart + 4);
-    }
-
-    return response;
+  Response del(const oatpp::String& path) {
+    auto response = requestExecutor->execute("DELETE", path, oatpp::web::protocol::http::Headers{}, nullptr, nullptr);
+    Response result;
+    result.statusCode = response->getStatusCode();
+    result.body = response->readBodyToString();
+    return result;
   }
 };
 
 // ==================== Tests ====================
 
-void runHealthTests(SimpleHttpClient& client, std::shared_ptr<oatpp::parser::json::mapping::ObjectMapper>& objectMapper) {
+void runHealthTests(OatppHttpClient& client, std::shared_ptr<oatpp::parser::json::mapping::ObjectMapper>& objectMapper) {
   OATPP_LOGI("TEST", "=== Health Endpoint Tests ===");
 
   // Test GET /health
   {
-    auto response = client.request("GET", "/health");
+    auto response = client.get("/health");
     OATPP_ASSERT(response.statusCode == 200);
     auto dto = objectMapper->readFromString<oatpp::Object<HealthDto>>(response.body);
     OATPP_ASSERT(dto != nullptr);
@@ -303,7 +283,7 @@ void runHealthTests(SimpleHttpClient& client, std::shared_ptr<oatpp::parser::jso
 
   // Test GET /health/ready
   {
-    auto response = client.request("GET", "/health/ready");
+    auto response = client.get("/health/ready");
     OATPP_ASSERT(response.statusCode == 200);
     auto dto = objectMapper->readFromString<oatpp::Object<HealthDto>>(response.body);
     OATPP_ASSERT(dto != nullptr);
@@ -312,12 +292,12 @@ void runHealthTests(SimpleHttpClient& client, std::shared_ptr<oatpp::parser::jso
   }
 }
 
-void runUserTests(SimpleHttpClient& client, std::shared_ptr<oatpp::parser::json::mapping::ObjectMapper>& objectMapper) {
+void runUserTests(OatppHttpClient& client, std::shared_ptr<oatpp::parser::json::mapping::ObjectMapper>& objectMapper) {
   OATPP_LOGI("TEST", "=== User Endpoint Tests ===");
 
   // Test GET /users
   {
-    auto response = client.request("GET", "/users");
+    auto response = client.get("/users");
     OATPP_ASSERT(response.statusCode == 200);
     auto body = objectMapper->readFromString<oatpp::Vector<oatpp::Object<UserDto>>>(response.body);
     OATPP_ASSERT(body != nullptr);
@@ -329,7 +309,7 @@ void runUserTests(SimpleHttpClient& client, std::shared_ptr<oatpp::parser::json:
 
   // Test GET /users/{id} - success
   {
-    auto response = client.request("GET", "/users/1");
+    auto response = client.get("/users/1");
     OATPP_ASSERT(response.statusCode == 200);
     auto body = objectMapper->readFromString<oatpp::Object<UserDto>>(response.body);
     OATPP_ASSERT(body != nullptr);
@@ -339,7 +319,7 @@ void runUserTests(SimpleHttpClient& client, std::shared_ptr<oatpp::parser::json:
 
   // Test GET /users/{id} - not found
   {
-    auto response = client.request("GET", "/users/999");
+    auto response = client.get("/users/999");
     OATPP_ASSERT(response.statusCode == 404);
     OATPP_LOGI("TEST", "[PASS] GET /users/999 returns 404 not found");
   }
@@ -350,7 +330,7 @@ void runUserTests(SimpleHttpClient& client, std::shared_ptr<oatpp::parser::json:
     user->name = "Charlie";
     user->email = "charlie@example.com";
     auto jsonBody = objectMapper->writeToString(user);
-    auto response = client.request("POST", "/users", jsonBody->c_str());
+    auto response = client.post("/users", jsonBody);
     OATPP_ASSERT(response.statusCode == 201);
     auto body = objectMapper->readFromString<oatpp::Object<UserDto>>(response.body);
     OATPP_ASSERT(body != nullptr);
@@ -362,14 +342,14 @@ void runUserTests(SimpleHttpClient& client, std::shared_ptr<oatpp::parser::json:
 
   // Test POST /users - bad request (missing name)
   {
-    auto response = client.request("POST", "/users", "{\"email\":\"test@example.com\"}");
+    auto response = client.post("/users", "{\"email\":\"test@example.com\"}");
     OATPP_ASSERT(response.statusCode == 400);
     OATPP_LOGI("TEST", "[PASS] POST /users without name returns 400");
   }
 
   // Test POST /users - bad request (missing email)
   {
-    auto response = client.request("POST", "/users", "{\"name\":\"Test\"}");
+    auto response = client.post("/users", "{\"name\":\"Test\"}");
     OATPP_ASSERT(response.statusCode == 400);
     OATPP_LOGI("TEST", "[PASS] POST /users without email returns 400");
   }
@@ -380,7 +360,7 @@ void runUserTests(SimpleHttpClient& client, std::shared_ptr<oatpp::parser::json:
     user->name = "Updated Name";
     user->email = "updated@example.com";
     auto jsonBody = objectMapper->writeToString(user);
-    auto response = client.request("PUT", "/users/1", jsonBody->c_str());
+    auto response = client.put("/users/1", jsonBody);
     OATPP_ASSERT(response.statusCode == 200);
     auto body = objectMapper->readFromString<oatpp::Object<UserDto>>(response.body);
     OATPP_ASSERT(body != nullptr);
@@ -391,28 +371,28 @@ void runUserTests(SimpleHttpClient& client, std::shared_ptr<oatpp::parser::json:
 
   // Test PUT /users/{id} - not found
   {
-    auto response = client.request("PUT", "/users/999", "{\"name\":\"Updated\",\"email\":\"updated@example.com\"}");
+    auto response = client.put("/users/999", "{\"name\":\"Updated\",\"email\":\"updated@example.com\"}");
     OATPP_ASSERT(response.statusCode == 404);
     OATPP_LOGI("TEST", "[PASS] PUT /users/999 returns 404 not found");
   }
 
   // Test DELETE /users/{id} - success
   {
-    auto response = client.request("DELETE", "/users/1");
+    auto response = client.del("/users/1");
     OATPP_ASSERT(response.statusCode == 204);
     OATPP_LOGI("TEST", "[PASS] DELETE /users/1 returns 204 no content");
   }
 
   // Test DELETE /users/{id} - not found
   {
-    auto response = client.request("DELETE", "/users/999");
+    auto response = client.del("/users/999");
     OATPP_ASSERT(response.statusCode == 404);
     OATPP_LOGI("TEST", "[PASS] DELETE /users/999 returns 404 not found");
   }
 
   // Test GET /users/{userId}/posts - success
   {
-    auto response = client.request("GET", "/users/1/posts");
+    auto response = client.get("/users/1/posts");
     OATPP_ASSERT(response.statusCode == 200);
     auto body = objectMapper->readFromString<oatpp::Vector<oatpp::Object<PostDto>>>(response.body);
     OATPP_ASSERT(body != nullptr);
@@ -423,18 +403,18 @@ void runUserTests(SimpleHttpClient& client, std::shared_ptr<oatpp::parser::json:
 
   // Test GET /users/{userId}/posts - user not found
   {
-    auto response = client.request("GET", "/users/999/posts");
+    auto response = client.get("/users/999/posts");
     OATPP_ASSERT(response.statusCode == 404);
     OATPP_LOGI("TEST", "[PASS] GET /users/999/posts returns 404 not found");
   }
 }
 
-void runPostTests(SimpleHttpClient& client, std::shared_ptr<oatpp::parser::json::mapping::ObjectMapper>& objectMapper) {
+void runPostTests(OatppHttpClient& client, std::shared_ptr<oatpp::parser::json::mapping::ObjectMapper>& objectMapper) {
   OATPP_LOGI("TEST", "=== Post Endpoint Tests ===");
 
   // Test GET /posts
   {
-    auto response = client.request("GET", "/posts");
+    auto response = client.get("/posts");
     OATPP_ASSERT(response.statusCode == 200);
     auto body = objectMapper->readFromString<oatpp::Vector<oatpp::Object<PostDto>>>(response.body);
     OATPP_ASSERT(body != nullptr);
@@ -446,7 +426,7 @@ void runPostTests(SimpleHttpClient& client, std::shared_ptr<oatpp::parser::json:
 
   // Test GET /posts/{id} - success
   {
-    auto response = client.request("GET", "/posts/1");
+    auto response = client.get("/posts/1");
     OATPP_ASSERT(response.statusCode == 200);
     auto body = objectMapper->readFromString<oatpp::Object<PostDto>>(response.body);
     OATPP_ASSERT(body != nullptr);
@@ -456,7 +436,7 @@ void runPostTests(SimpleHttpClient& client, std::shared_ptr<oatpp::parser::json:
 
   // Test GET /posts/{id} - not found
   {
-    auto response = client.request("GET", "/posts/999");
+    auto response = client.get("/posts/999");
     OATPP_ASSERT(response.statusCode == 404);
     OATPP_LOGI("TEST", "[PASS] GET /posts/999 returns 404 not found");
   }
@@ -468,7 +448,7 @@ void runPostTests(SimpleHttpClient& client, std::shared_ptr<oatpp::parser::json:
     post->title = "New Post";
     post->body = "New post content";
     auto jsonBody = objectMapper->writeToString(post);
-    auto response = client.request("POST", "/posts", jsonBody->c_str());
+    auto response = client.post("/posts", jsonBody);
     OATPP_ASSERT(response.statusCode == 201);
     auto body = objectMapper->readFromString<oatpp::Object<PostDto>>(response.body);
     OATPP_ASSERT(body != nullptr);
@@ -479,14 +459,14 @@ void runPostTests(SimpleHttpClient& client, std::shared_ptr<oatpp::parser::json:
 
   // Test POST /posts - bad request (missing title)
   {
-    auto response = client.request("POST", "/posts", "{\"userId\":1,\"body\":\"Content\"}");
+    auto response = client.post("/posts", "{\"userId\":1,\"body\":\"Content\"}");
     OATPP_ASSERT(response.statusCode == 400);
     OATPP_LOGI("TEST", "[PASS] POST /posts without title returns 400");
   }
 
   // Test POST /posts - bad request (missing body)
   {
-    auto response = client.request("POST", "/posts", "{\"userId\":1,\"title\":\"Title\"}");
+    auto response = client.post("/posts", "{\"userId\":1,\"title\":\"Title\"}");
     OATPP_ASSERT(response.statusCode == 400);
     OATPP_LOGI("TEST", "[PASS] POST /posts without body returns 400");
   }
@@ -501,7 +481,7 @@ int main() {
     TestComponent component;
     component.startServer();
 
-    SimpleHttpClient client("localhost", 8181);
+    OatppHttpClient client("localhost", 8181);
 
     runHealthTests(client, component.objectMapper);
     runUserTests(client, component.objectMapper);
